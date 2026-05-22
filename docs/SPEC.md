@@ -1,6 +1,6 @@
-# Captain — product spec
+# Binnacle — product spec
 
-A precise definition of what Captain is and how it decides things, so behavior is intentional
+A precise definition of what Binnacle is and how it decides things, so behavior is intentional
 rather than tuned to one machine.
 
 ## Identity
@@ -49,13 +49,13 @@ No user application is hardcoded.
 
 ## Storage & privacy
 
-Local SQLite at `~/.local/share/captain/captain.db` (WAL). No network, no root. Auto-prunes
-after `retentionDays` (45). Weekly markdown digest in `~/.local/share/captain/digests/`.
+Local SQLite at `~/.local/share/binnacle/binnacle.db` (WAL). No network, no root. Auto-prunes
+after `retentionDays` (45). Weekly markdown digest in `~/.local/share/binnacle/digests/`.
 
 ## Install (login item)
 
-Copy the release binary to a stable path (e.g. `~/.local/share/captain/bin/Captain`) and load
-a launch agent (`com.captain.menubar`, `RunAtLoad` + `KeepAlive`). The binary shows a status
+Copy the release binary to a stable path (e.g. `~/.local/share/binnacle/bin/Binnacle`) and load
+a launch agent (`com.binnacle.menubar`, `RunAtLoad` + `KeepAlive`). The binary shows a status
 item directly; no `.app` bundle is required.
 
 ## Non-goals (v1)

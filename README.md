@@ -1,8 +1,8 @@
-# Captain
+# Binnacle
 
 **The free, open-source Mac monitor that names the culprit and tells you what to do.**
 
-Captain lives in your menu bar and watches your Mac's health — but unlike a gauge-only
+Binnacle lives in your menu bar and watches your Mac's health — but unlike a gauge-only
 monitor, it speaks in plain language: *what's wrong, why, which app is responsible, and what
 to do about it.* It learns from your own usage and surfaces concrete, personalized advice.
 
@@ -30,7 +30,7 @@ Tips
   the **operating system's own memory-pressure signal** (`kern.memorystatus_vm_pressure_level`)
   plus per-core CPU load and thermal state. There are **no machine-specific thresholds** — it
   is correct on an 8 GB MacBook Air or a 192 GB Mac Studio without tuning.
-- **Names the culprit:** every pressure event records which apps were heaviest, so Captain can
+- **Names the culprit:** every pressure event records which apps were heaviest, so Binnacle can
   tell you *"the Android emulator drove 37% of your CPU spikes this week."*
 - **Advises from your own data:** the tips are generated from *your* top apps, culprits,
   crashes, and free disk — not a fixed list. If you've never run an Android emulator, it will
@@ -39,7 +39,7 @@ Tips
 
 ## Privacy
 
-Everything is **local**. Captain records process names and resource numbers in a local SQLite
+Everything is **local**. Binnacle records process names and resource numbers in a local SQLite
 database, makes **no network connections**, and needs **no root/admin**. Data auto-prunes
 (default 45 days).
 
@@ -51,8 +51,8 @@ database, makes **no network connections**, and needs **no root/admin**. Data au
 ## Install
 
 ```sh
-git clone https://github.com/gabrielbrrll/captain
-cd captain
+git clone https://github.com/gabrielbrrll/binnacle
+cd binnacle
 ./install.sh        # builds, installs, and starts it as a login item
 ```
 
@@ -61,15 +61,15 @@ You'll see a ship's wheel appear in your menu bar. Uninstall with `./uninstall.s
 
 **Or just build and run it once (no login item):**
 ```sh
-swift build -c release && ./.build/release/Captain
+swift build -c release && ./.build/release/Binnacle
 ```
 
-**Homebrew** (once a release is tagged): `brew install gabrielbrrll/tap/captain`
-(formula skeleton in `Formula/captain.rb`).
+**Homebrew** (once a release is tagged): `brew install gabrielbrrll/tap/binnacle`
+(formula skeleton in `Formula/binnacle.rb`).
 
 ## Configuration (optional)
 
-Captain needs no configuration. Power users can drop a `~/.config/captain/config.json` to
+Binnacle needs no configuration. Power users can drop a `~/.config/binnacle/config.json` to
 override the sampling interval, notifications, retention, and the relative CPU/thermal knobs —
 see `config.example.json`. The memory-health judgment always comes from macOS itself and is
 not configurable (by design).

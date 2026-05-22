@@ -8,12 +8,12 @@ final class Store {
     private var db: OpaquePointer?
 
     static let path: String = {
-        if let override = ProcessInfo.processInfo.environment["CAPTAIN_DB"] { return override }
+        if let override = ProcessInfo.processInfo.environment["BINNACLE_DB"] { return override }
         let dir = (NSHomeDirectory() as NSString)
-            .appendingPathComponent(".local/share/captain")
+            .appendingPathComponent(".local/share/binnacle")
         try? FileManager.default.createDirectory(atPath: dir,
             withIntermediateDirectories: true)
-        return (dir as NSString).appendingPathComponent("captain.db")
+        return (dir as NSString).appendingPathComponent("binnacle.db")
     }()
 
     init() {

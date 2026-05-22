@@ -157,10 +157,10 @@ final class Engine {
             .joined(separator: ", ")
         let text: (String, String)
         switch kind {
-        case "MEM_PRESSURE": text = ("Captain — memory pressure", "Memory is critical. Heaviest: \(who)")
-        case "CPU_SUSTAINED": text = ("Captain — CPU pinned", "CPU maxed for minutes. Heaviest: \(who)")
-        case "THERMAL_THROTTLE": text = ("Captain — thermal throttle", "CPU throttling on heat.")
-        default: text = ("Captain", kind)
+        case "MEM_PRESSURE": text = ("Binnacle — memory pressure", "Memory is critical. Heaviest: \(who)")
+        case "CPU_SUSTAINED": text = ("Binnacle — CPU pinned", "CPU maxed for minutes. Heaviest: \(who)")
+        case "THERMAL_THROTTLE": text = ("Binnacle — thermal throttle", "CPU throttling on heat.")
+        default: text = ("Binnacle", kind)
         }
         Notify.send(text.0, text.1)
     }

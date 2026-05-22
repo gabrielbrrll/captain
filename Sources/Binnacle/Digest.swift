@@ -3,7 +3,7 @@ import Foundation
 /// Weekly markdown report — mirror of the Python digest.py.
 enum Digest {
     static let dir: String = {
-        let d = (NSHomeDirectory() as NSString).appendingPathComponent(".local/share/captain/digests")
+        let d = (NSHomeDirectory() as NSString).appendingPathComponent(".local/share/binnacle/digests")
         try? FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true)
         return d
     }()
@@ -25,7 +25,7 @@ enum Digest {
         let n = store.scalarInt("SELECT COUNT(*) FROM samples WHERE ts>=?;",
                                 Int(Date().timeIntervalSince1970) - sinceSeconds)
         let df = DateFormatter(); df.dateFormat = "yyyy-MM-dd HH:mm"
-        out.append("# Captain digest — \(df.string(from: Date()))")
+        out.append("# Binnacle digest — \(df.string(from: Date()))")
         out.append("")
         out.append("Window: last \(days) day\(days == 1 ? "" : "s")  ·  \(n) samples")
         out.append("")

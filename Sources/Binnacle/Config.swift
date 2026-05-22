@@ -1,7 +1,7 @@
 import Foundation
 
 /// User-tunable settings. Smart defaults need no file; an optional
-/// ~/.config/captain/config.json can override any field.
+/// ~/.config/binnacle/config.json can override any field.
 struct Config {
     var sampleIntervalSec: Double = 4
     var notificationsEnabled = true
@@ -13,7 +13,7 @@ struct Config {
     var thermalWarn = 90
 
     static let path = (NSHomeDirectory() as NSString)
-        .appendingPathComponent(".config/captain/config.json")
+        .appendingPathComponent(".config/binnacle/config.json")
 
     static func load() -> Config {
         var c = Config()

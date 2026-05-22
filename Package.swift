@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "Captain",
+    name: "Binnacle",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "Captain",
-            path: "Sources/Captain"
+            name: "Binnacle",
+            path: "Sources/Binnacle"
         )
     ]
 )

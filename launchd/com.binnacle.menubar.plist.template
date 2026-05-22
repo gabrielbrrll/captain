@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.captain.menubar</string>
+    <string>com.binnacle.menubar</string>
 
     <key>ProgramArguments</key>
     <array>
-        <string>__HOME__/.local/share/captain/bin/Captain</string>
+        <string>__HOME__/.local/share/binnacle/bin/Binnacle</string>
     </array>
 
     <key>EnvironmentVariables</key>
@@ -22,8 +22,8 @@
     <true/>
 
     <key>StandardOutPath</key>
-    <string>__HOME__/.cache/captain/captain.log</string>
+    <string>__HOME__/.cache/binnacle/binnacle.log</string>
     <key>StandardErrorPath</key>
-    <string>__HOME__/.cache/captain/captain.log</string>
+    <string>__HOME__/.cache/binnacle/binnacle.log</string>
 </dict>
 </plist>

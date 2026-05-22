@@ -12,7 +12,7 @@ enum Notify {
     static func send(_ title: String, _ message: String, openPath: String? = nil) {
         if let tn = terminalNotifier {
             var args = ["-title", title, "-message", message,
-                        "-group", "com.captain.menubar", "-sound", "default"]
+                        "-group", "com.binnacle.menubar", "-sound", "default"]
             if let p = openPath { args += ["-open", "file://" + p] }
             _ = Metrics.run(tn, args)
         } else {

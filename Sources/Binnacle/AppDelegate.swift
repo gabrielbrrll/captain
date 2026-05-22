@@ -201,7 +201,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(openReport), keyEquivalent: "")
         report.target = self; report.image = Icons.template("doc.text")
         menu.addItem(report)
-        let quit = NSMenuItem(title: "Quit Captain",
+        let quit = NSMenuItem(title: "Quit Binnacle",
             action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
     }
