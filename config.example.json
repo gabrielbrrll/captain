@@ -1,0 +1,10 @@
+{
+  "_comment": "Optional. Copy to ~/.config/captain/config.json. All fields optional; omit to use defaults. Memory-health judgment comes from macOS itself and is intentionally not configurable.",
+  "sampleIntervalSec": 4,
+  "notificationsEnabled": true,
+  "notifyThrottleSec": 3600,
+  "retentionDays": 45,
+  "loadWarnPerCore": 1.0,
+  "loadCritPerCore": 1.5,
+  "thermalWarn": 90
+}

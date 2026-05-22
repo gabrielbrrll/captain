@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+*.xcodeproj
+.DS_Store
+# runtime data (created under ~/.local/share/captain at runtime, never in-repo)
+*.db
+*.db-wal
+*.db-shm
