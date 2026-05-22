@@ -4,7 +4,7 @@ class Binnacle < Formula
   desc "Free, open-source Mac menu-bar advisor for resource health"
   homepage "https://github.com/gabrielbrrll/binnacle"
   url "https://github.com/gabrielbrrll/binnacle/archive/refs/tags/v0.1.0.tar.gz"
-  sha256 "bd89be94596ce78b2af182351035b35ba2cc0ef14699f82da576444266dfc368"
+  sha256 "f8fe0c19715fa30c0cbee2fdc3ccebd2009b542a93cb7b81bbc98f6ea73f409e"
   license "MIT"
 
   depends_on xcode: ["14.0", :build]
