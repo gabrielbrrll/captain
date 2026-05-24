@@ -6,6 +6,7 @@ let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 /// SQLite persistence — same schema as the Python `resmon` engine.
 final class Store {
     private var db: OpaquePointer?
+    private let q = DispatchQueue(label: "com.binnacle.store")
 
     static let path: String = {
         if let override = ProcessInfo.processInfo.environment["BINNACLE_DB"] { return override }
@@ -44,7 +45,7 @@ final class Store {
 
     // MARK: writes
 
-    func insertSample(_ s: Sample) {
+    func insertSample(_ s: Sample) { q.sync {
         let sql = """
         INSERT OR REPLACE INTO samples(ts,free_pct,swap_used_mb,pageout_rate,load1,cpu_pct,
         thermal_limit_pct,on_battery,batt_pct,foreground) VALUES(?,?,?,?,?,?,?,?,?,?);
@@ -60,9 +61,9 @@ final class Store {
         if let f = s.foreground { sqlite3_bind_text(st, 10, f, -1, SQLITE_TRANSIENT) }
         else { sqlite3_bind_null(st, 10) }
         sqlite3_step(st); sqlite3_finalize(st)
-    }
+    } }
 
-    func insertProcSamples(_ ts: Int, _ procs: [Proc], foreground: String?) {
+    func insertProcSamples(_ ts: Int, _ procs: [Proc], foreground: String?) { q.sync {
         let fg = (foreground ?? "").lowercased()
         exec("BEGIN;")
         let sql = "INSERT INTO proc_samples(ts,pid,name,rss_mb,cpu_pct,is_foreground) VALUES(?,?,?,?,?,?);"
@@ -76,9 +77,9 @@ final class Store {
             sqlite3_step(st); sqlite3_finalize(st)
         }
         exec("COMMIT;")
-    }
+    } }
 
-    func insertEvent(_ ts: Int, _ kind: String, _ severity: String, _ detailJSON: String) {
+    func insertEvent(_ ts: Int, _ kind: String, _ severity: String, _ detailJSON: String) { q.sync {
         let sql = "INSERT INTO events(ts,kind,severity,detail_json) VALUES(?,?,?,?);"
         var st: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return }
@@ -87,10 +88,10 @@ final class Store {
         sqlite3_bind_text(st, 3, severity, -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(st, 4, detailJSON, -1, SQLITE_TRANSIENT)
         sqlite3_step(st); sqlite3_finalize(st)
-    }
+    } }
 
     /// Insert a crash/hang report; returns true if it was new (not a duplicate path).
-    func insertHang(ts: Int, process: String, durationMs: Int?, path: String, kind: String) -> Bool {
+    func insertHang(ts: Int, process: String, durationMs: Int?, path: String, kind: String) -> Bool { q.sync {
         let sql = """
         INSERT OR IGNORE INTO hangs(ts,process,duration_ms,report_path,kind) VALUES(?,?,?,?,?);
         """
@@ -103,19 +104,19 @@ final class Store {
         sqlite3_bind_text(st, 5, kind, -1, SQLITE_TRANSIENT)
         sqlite3_step(st); sqlite3_finalize(st)
         return sqlite3_changes(db) > 0
-    }
+    } }
 
-    func prune(retentionDays: Int) {
+    func prune(retentionDays: Int) { q.sync {
         let cutoff = Int(Date().timeIntervalSince1970) - retentionDays * 86400
         for t in ["samples", "proc_samples", "events"] {
             exec("DELETE FROM \(t) WHERE ts < \(cutoff);")
         }
-    }
+    } }
 
     // MARK: reads
 
     /// (kind, total, crit, [detail_json]) per pressure kind in the last `seconds`.
-    func trouble(sinceSeconds: Int) -> [(kind: String, total: Int, crit: Int)] {
+    func trouble(sinceSeconds: Int) -> [(kind: String, total: Int, crit: Int)] { q.sync {
         let since = Int(Date().timeIntervalSince1970) - sinceSeconds
         let sql = """
         SELECT kind, COUNT(*) total, SUM(severity='crit') crit FROM events WHERE ts>=?
@@ -127,15 +128,14 @@ final class Store {
         guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
         sqlite3_bind_int64(st, 1, Int64(since))
         while sqlite3_step(st) == SQLITE_ROW {
-            let kind = String(cString: sqlite3_column_text(st, 0))
-            rows.append((kind, Int(sqlite3_column_int(st, 1)), Int(sqlite3_column_int(st, 2))))
+            rows.append((text(st, 0), Int(sqlite3_column_int(st, 1)), Int(sqlite3_column_int(st, 2))))
         }
         sqlite3_finalize(st)
         return rows
-    }
+    } }
 
     /// detail_json blobs for events of `kind` in the window (for culprit attribution).
-    func eventDetails(kind: String, sinceSeconds: Int) -> [String] {
+    func eventDetails(kind: String, sinceSeconds: Int) -> [String] { q.sync {
         let since = Int(Date().timeIntervalSince1970) - sinceSeconds
         let sql = "SELECT detail_json FROM events WHERE kind=? AND ts>=?;"
         var st: OpaquePointer?
@@ -148,10 +148,10 @@ final class Store {
         }
         sqlite3_finalize(st)
         return out
-    }
+    } }
 
     /// (process, kind, count) crashes/hangs in the last `seconds`.
-    func crashes(sinceSeconds: Int) -> [(process: String, kind: String, count: Int)] {
+    func crashes(sinceSeconds: Int) -> [(process: String, kind: String, count: Int)] { q.sync {
         let since = Int(Date().timeIntervalSince1970) - sinceSeconds
         let sql = """
         SELECT process, kind, COUNT(*) c FROM hangs WHERE ts>=?
@@ -162,25 +162,23 @@ final class Store {
         guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
         sqlite3_bind_int64(st, 1, Int64(since))
         while sqlite3_step(st) == SQLITE_ROW {
-            rows.append((String(cString: sqlite3_column_text(st, 0)),
-                         String(cString: sqlite3_column_text(st, 1)),
-                         Int(sqlite3_column_int(st, 2))))
+            rows.append((text(st, 0), text(st, 1), Int(sqlite3_column_int(st, 2))))
         }
         sqlite3_finalize(st)
         return rows
-    }
+    } }
 
-    func scalarInt(_ sql: String, _ arg: Int) -> Int {
+    func scalarInt(_ sql: String, _ arg: Int) -> Int { q.sync {
         var st: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return 0 }
         sqlite3_bind_int64(st, 1, Int64(arg))
         let v = sqlite3_step(st) == SQLITE_ROW ? Int(sqlite3_column_int(st, 0)) : 0
         sqlite3_finalize(st)
         return v
-    }
+    } }
 
     /// (name, avgRSS, maxRSS, avgCPU) heaviest by average memory in the window.
-    func heaviestAvg(sinceSeconds: Int) -> [(name: String, avg: Double, max: Double, cpu: Double)] {
+    func heaviestAvg(sinceSeconds: Int) -> [(name: String, avg: Double, max: Double, cpu: Double)] { q.sync {
         let since = Int(Date().timeIntervalSince1970) - sinceSeconds
         let sql = """
         SELECT name, AVG(rss_mb), MAX(rss_mb), AVG(cpu_pct) FROM proc_samples WHERE ts>=?
@@ -191,12 +189,17 @@ final class Store {
         guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
         sqlite3_bind_int64(st, 1, Int64(since))
         while sqlite3_step(st) == SQLITE_ROW {
-            rows.append((String(cString: sqlite3_column_text(st, 0)),
+            rows.append((text(st, 0),
                          sqlite3_column_double(st, 1), sqlite3_column_double(st, 2),
                          sqlite3_column_double(st, 3)))
         }
         sqlite3_finalize(st)
         return rows
+    } }
+
+    private func text(_ st: OpaquePointer?, _ i: Int32) -> String {
+        guard let c = sqlite3_column_text(st, i) else { return "" }
+        return String(cString: c)
     }
 
     private func bindOpt(_ st: OpaquePointer?, _ i: Int32, _ v: Double?) {
