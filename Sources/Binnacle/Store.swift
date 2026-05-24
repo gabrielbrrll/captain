@@ -115,23 +115,105 @@ final class Store {
 
     // MARK: reads
 
-    /// (kind, total, crit, [detail_json]) per pressure kind in the last `seconds`.
-    func trouble(sinceSeconds: Int) -> [(kind: String, total: Int, crit: Int)] { q.sync {
-        let since = Int(Date().timeIntervalSince1970) - sinceSeconds
+    /// (kind, total, crit) per pressure kind in `[now-offset-since, now-offset)`.
+    func trouble(sinceSeconds: Int, offsetSeconds: Int = 0)
+        -> [(kind: String, total: Int, crit: Int)] { q.sync {
+        let now = Int(Date().timeIntervalSince1970)
+        let endTs = now - offsetSeconds
+        let startTs = endTs - sinceSeconds
         let sql = """
-        SELECT kind, COUNT(*) total, SUM(severity='crit') crit FROM events WHERE ts>=?
+        SELECT kind, COUNT(*) total, SUM(severity='crit') crit FROM events
+        WHERE ts>=? AND ts<?
         AND kind NOT IN ('CRASH','HANG','SPIN','MEM_KILL','CPU_RESOURCE','WAKEUPS')
         GROUP BY kind ORDER BY total DESC LIMIT 4;
         """
         var st: OpaquePointer?
         var rows: [(String, Int, Int)] = []
         guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
-        sqlite3_bind_int64(st, 1, Int64(since))
+        sqlite3_bind_int64(st, 1, Int64(startTs))
+        sqlite3_bind_int64(st, 2, Int64(endTs))
         while sqlite3_step(st) == SQLITE_ROW {
             rows.append((text(st, 0), Int(sqlite3_column_int(st, 1)), Int(sqlite3_column_int(st, 2))))
         }
         sqlite3_finalize(st)
         return rows
+    } }
+
+    /// Apps that never went foreground in the window and are sitting on memory.
+    /// Returns (name, avgRSS, maxRSS) sorted by avgRSS desc.
+    func idleHoarders(sinceSeconds: Int, minRssMB: Double)
+        -> [(name: String, avg: Double, max: Double)] { q.sync {
+        let since = Int(Date().timeIntervalSince1970) - sinceSeconds
+        let sql = """
+        SELECT name, AVG(rss_mb), MAX(rss_mb) FROM proc_samples
+        WHERE ts>=?
+        GROUP BY name
+        HAVING SUM(is_foreground)=0 AND AVG(rss_mb)>=?
+        ORDER BY AVG(rss_mb) DESC LIMIT 20;
+        """
+        var st: OpaquePointer?
+        var rows: [(String, Double, Double)] = []
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
+        sqlite3_bind_int64(st, 1, Int64(since))
+        sqlite3_bind_double(st, 2, minRssMB)
+        while sqlite3_step(st) == SQLITE_ROW {
+            rows.append((text(st, 0), sqlite3_column_double(st, 1), sqlite3_column_double(st, 2)))
+        }
+        sqlite3_finalize(st)
+        return rows
+    } }
+
+    /// Apps that are consistently running (present in ≥ `minPresenceFrac` of distinct
+    /// sample timestamps in the window) but were never foreground — the autostart-and-
+    /// hoard signal. Stricter than `idleHoarders`, which doesn't care about how often
+    /// the app was actually running.
+    func autoStartHoarders(sinceSeconds: Int, minRssMB: Double, minPresenceFrac: Double)
+        -> [(name: String, avg: Double, presence: Double)] { q.sync {
+        let since = Int(Date().timeIntervalSince1970) - sinceSeconds
+        let sql = """
+        WITH ticks AS (SELECT COUNT(DISTINCT ts) c FROM proc_samples WHERE ts>=?)
+        SELECT name, AVG(rss_mb),
+               CAST(COUNT(DISTINCT ts) AS REAL) / (SELECT c FROM ticks)
+        FROM proc_samples
+        WHERE ts>=?
+        GROUP BY name
+        HAVING SUM(is_foreground)=0
+           AND AVG(rss_mb)>=?
+           AND CAST(COUNT(DISTINCT ts) AS REAL) / (SELECT c FROM ticks) >= ?
+        ORDER BY AVG(rss_mb) DESC LIMIT 20;
+        """
+        var st: OpaquePointer?
+        var rows: [(String, Double, Double)] = []
+        guard sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
+        sqlite3_bind_int64(st, 1, Int64(since))
+        sqlite3_bind_int64(st, 2, Int64(since))
+        sqlite3_bind_double(st, 3, minRssMB)
+        sqlite3_bind_double(st, 4, minPresenceFrac)
+        while sqlite3_step(st) == SQLITE_ROW {
+            rows.append((text(st, 0), sqlite3_column_double(st, 1), sqlite3_column_double(st, 2)))
+        }
+        sqlite3_finalize(st)
+        return rows
+    } }
+
+    func notifyStateGet(_ kind: String) -> Int { q.sync {
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT last_ts FROM notify_state WHERE kind=?;",
+                                 -1, &st, nil) == SQLITE_OK else { return 0 }
+        sqlite3_bind_text(st, 1, kind, -1, SQLITE_TRANSIENT)
+        let v = sqlite3_step(st) == SQLITE_ROW ? Int(sqlite3_column_int64(st, 0)) : 0
+        sqlite3_finalize(st)
+        return v
+    } }
+
+    func notifyStateSet(_ kind: String, _ ts: Int) { q.sync {
+        var st: OpaquePointer?
+        guard sqlite3_prepare_v2(db,
+            "INSERT OR REPLACE INTO notify_state(kind,last_ts) VALUES(?,?);",
+            -1, &st, nil) == SQLITE_OK else { return }
+        sqlite3_bind_text(st, 1, kind, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_int64(st, 2, Int64(ts))
+        sqlite3_step(st); sqlite3_finalize(st)
     } }
 
     /// detail_json blobs for events of `kind` in the window (for culprit attribution).

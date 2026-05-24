@@ -14,6 +14,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastPrune = 0
     private var currentApps: [AppInfo] = []
 
+    // Cache for queries too slow to run on every menu rebuild (some scan 200k+ rows).
+    // Refreshed in the background every 60s and after each weekly-digest write.
+    private struct MenuCache {
+        var trouble: [(kind: String, total: Int, crit: Int)] = []
+        var troubleCulprit: [String: String] = [:]   // kind -> top culprit app
+        var crashes: [(process: String, kind: String, count: Int)] = []
+        var hoarders: [(name: String, avg: Double, max: Double)] = []
+        var tips: [String] = []
+    }
+    private var cache = MenuCache()
+    private var cacheRefreshInFlight = false
+
     // references to the live (fast-changing) rows for in-place updates
     private var verdictItem, memItem, swapItem, cpuItem, powItem, helmItem: NSMenuItem?
 
@@ -42,6 +54,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [store] _ in
             DispatchQueue.global(qos: .utility).async { HangWatch.scan(store) }
+        }
+        // Weekly digest: seed the clock on first run so we don't fire empty digests
+        // immediately after install; check hourly thereafter.
+        if store.notifyStateGet("WEEKLY_DIGEST") == 0 {
+            store.notifyStateSet("WEEKLY_DIGEST", Int(Date().timeIntervalSince1970))
+        }
+        Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+            self?.maybeFireWeeklyDigest()
+        }
+
+        // Prime the menu cache once now, then keep it warm.
+        refreshMenuCache()
+        Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+            self?.refreshMenuCache()
+        }
+    }
+
+    /// Run trouble/crashes/hoarders/tips queries on a utility queue so the main
+    /// thread is never blocked waiting on a 200k-row scan. Refreshes the menu
+    /// once new data is in.
+    private func refreshMenuCache() {
+        guard !cacheRefreshInFlight, let s = lastSample else { return }
+        cacheRefreshInFlight = true
+        let apps = currentApps
+        DispatchQueue.global(qos: .utility).async { [weak self, store, engine] in
+            let trouble = store.trouble(sinceSeconds: 86400)
+            var troubleCulprit: [String: String] = [:]
+            for tr in trouble {
+                if let top = engine.culprits(tr.kind, sinceSeconds: 86400, topN: 1).first {
+                    troubleCulprit[tr.kind] = top.0
+                }
+            }
+            let crashes = store.crashes(sinceSeconds: 7 * 86400)
+            let hoarders = engine.idleHoarders(sinceSeconds: 7 * 86400, topN: 5)
+            let tips = engine.tips(s, apps, crashes, diskFreeGB: diskFreeGB())
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.cache = MenuCache(trouble: trouble, troubleCulprit: troubleCulprit,
+                                       crashes: crashes, hoarders: hoarders, tips: tips)
+                self.cacheRefreshInFlight = false
+                if !self.menuOpen, let cur = self.lastSample { self.buildMenu(cur) }
+            }
+        }
+    }
+
+    private func maybeFireWeeklyDigest() {
+        let last = store.notifyStateGet("WEEKLY_DIGEST")
+        let now = Int(Date().timeIntervalSince1970)
+        guard now - last >= 7 * 86400 else { return }
+        DispatchQueue.global(qos: .utility).async { [store, engine] in
+            let path = Digest.write(store, engine)
+            store.notifyStateSet("WEEKLY_DIGEST", now)
+            let hoarders = engine.idleHoarders(sinceSeconds: 7 * 86400, topN: 3)
+            let hint = hoarders.isEmpty ? "Click to open."
+                : "Top idle: " + hoarders.map { $0.name }.joined(separator: ", ")
+            Notify.send("Binnacle weekly digest", hint, openPath: path)
         }
     }
 
@@ -167,33 +235,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item)
         }
 
-        let trouble = store.trouble(sinceSeconds: 86400)
-        if !trouble.isEmpty {
+        // Idle but holding memory · 7d — only apps still running right now.
+        // Pulled from the background cache; falls back to empty on first launch.
+        let liveAppNames = Set(s.procs.map { appIdentity($0.name).display })
+        let hoarders = cache.hoarders.filter { liveAppNames.contains($0.name) }
+        if !hoarders.isEmpty {
+            let totalGB = hoarders.reduce(0.0) { $0 + $1.avg } / 1024
+            menu.addItem(.separator())
+            menu.addItem(header(String(format: "Idle but holding %.1f GB · 7d", totalGB),
+                                "tray.fill"))
+            for h in hoarders {
+                menu.addItem(info("  \(pad(String(h.name.prefix(22)), 22))  "
+                    + leftPad(mbStr(h.avg), 8), mono: true))
+            }
+        }
+
+        if !cache.trouble.isEmpty {
             menu.addItem(.separator())
             menu.addItem(header("Trouble today · last 24h", "exclamationmark.triangle.fill"))
-            for tr in trouble {
+            for tr in cache.trouble {
                 let label = PRESSURE_LABEL[tr.kind] ?? tr.kind
-                let cul = engine.culprits(tr.kind, sinceSeconds: 86400, topN: 1).first?.0
                 let dur = humanDuration(tr.total)
-                let detail = cul.map { "\($0) · \(dur)" } ?? dur
+                let detail = cache.troubleCulprit[tr.kind].map { "\($0) · \(dur)" } ?? dur
                 menu.addItem(info("  \(pad(label, 17))— \(detail)", mono: true))
             }
         }
 
-        let crashes = store.crashes(sinceSeconds: 7 * 86400)
-        if !crashes.isEmpty {
+        if !cache.crashes.isEmpty {
             menu.addItem(.separator())
             menu.addItem(header("Crashes & hangs · 7d", "ladybug.fill"))
-            for c in crashes {
+            for c in cache.crashes {
                 menu.addItem(info("  \(pad(String(c.process.prefix(22)), 22))  "
                     + "\(pad(c.kind, 6))×\(c.count)", mono: true))
             }
         }
 
-        menu.addItem(.separator())
-        menu.addItem(header("Tips", "lightbulb.fill"))
-        for tip in engine.tips(s, currentApps, crashes, diskFreeGB: diskFreeGB()) {
-            menu.addItem(info("  " + tip))
+        if !cache.tips.isEmpty {
+            menu.addItem(.separator())
+            menu.addItem(header("Tips", "lightbulb.fill"))
+            for tip in cache.tips {
+                menu.addItem(info("  " + tip))
+            }
         }
 
         menu.addItem(.separator())
@@ -268,7 +350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert()
         alert.messageText = a.name
         if a.quittable {
-            msg += a.applescript != nil
+            msg += a.appPid != nil
                 ? "\n\nQuitting it frees that memory and should ease swap."
                 : "\n\nThis force-stops it — save anything important first."
             alert.informativeText = msg
@@ -289,11 +371,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func quitApp(_ a: AppInfo) {
-        if let app = a.applescript {
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            p.arguments = ["-e", "tell application \"\(app)\" to quit"]
-            try? p.run()
+        if let pid = a.appPid, let app = NSRunningApplication(processIdentifier: pid) {
+            _ = app.terminate()
         } else {
             for pid in a.pids { kill(pid, SIGTERM) }
         }

@@ -1,3 +1,5 @@
+import AppKit
+import Darwin
 import Foundation
 
 enum Status: String {
@@ -9,11 +11,64 @@ func worst(_ a: Status, _ b: Status) -> Status { a.rank >= b.rank ? a : b }
 
 struct AppInfo {
     let name: String
-    let applescript: String?
+    let appPid: pid_t?   // PID of the user-facing NSRunningApplication, if any
     var rssMB: Double
     var cpu: Double
     var pids: [Int32]
     let quittable: Bool
+}
+
+// MARK: - Dynamic process-name resolution
+//
+// We resolve raw process names ("Google Chrome Helper", "Cursor Helper (GPU)",
+// "com.apple.WebKit.WebContent") to their user-facing app name ("Google Chrome",
+// "Cursor", "Safari") at runtime via NSRunningApplication, walking to the parent
+// PID for helper subprocesses. Results are cached so we only pay the lookup cost
+// the first time we see each process name.
+
+private let nameCacheQ = DispatchQueue(label: "binnacle.namecache")
+private var _nameCache: [String: String] = [:]
+
+private func cacheLookup(_ name: String) -> String? {
+    nameCacheQ.sync { _nameCache[name] }
+}
+
+/// Populate the cache for any unseen process names in `procs`. Cheap on repeat
+/// calls (only un-cached names hit the OS).
+func refreshNameCache(_ procs: [Proc]) {
+    var pending: [(String, String)] = []
+    let unknown: [Proc] = nameCacheQ.sync {
+        procs.filter { _nameCache[$0.name] == nil }
+    }
+    for p in unknown {
+        if let display = liveLocalizedName(p.pid) {
+            pending.append((p.name, display))
+        }
+    }
+    if !pending.isEmpty {
+        nameCacheQ.sync { for (k, v) in pending { _nameCache[k] = v } }
+    }
+}
+
+/// Resolve a live PID to its user-facing app name. Walks to parent PID for
+/// helper subprocesses (which never have their own NSRunningApplication).
+private func liveLocalizedName(_ pid: Int32) -> String? {
+    if let app = NSRunningApplication(processIdentifier: pid),
+       let d = app.localizedName, !d.isEmpty { return d }
+    if let ppid = parentPid(pid),
+       let app = NSRunningApplication(processIdentifier: ppid),
+       let d = app.localizedName, !d.isEmpty { return d }
+    return nil
+}
+
+/// Return the live parent PID of `pid`, or nil if it can't be read.
+private func parentPid(_ pid: Int32) -> Int32? {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.size
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    let ret = sysctl(&mib, UInt32(mib.count), &info, &size, nil, 0)
+    guard ret == 0, size > 0 else { return nil }
+    return info.kp_eproc.e_ppid
 }
 
 let STATUS_EMOJI: [Status: String] = [.steady: "🟢", .watch: "🟡", .pressure: "🔴"]
@@ -26,27 +81,23 @@ let PRESSURE_LABEL = [
 let NONQUIT: Set<String> = ["mds_stores", "mdworker_shared", "WindowServer",
     "kernel_task", "launchd", "loginwindow", "mds", "Python"]
 
-// process basename -> (friendly name, AppleScript name or nil). Cosmetic only:
-// anything not listed falls back to its real process name.
+// Static fallback for processes that NSRunningApplication can't resolve — CLI tools
+// and emulators that aren't proper app bundles. Everything else (browsers, editors,
+// messaging, IDEs, etc.) resolves dynamically at runtime; see refreshNameCache /
+// liveLocalizedName above. Adding apps here is a maintenance trap — only add when
+// the dynamic path can't possibly work.
 private let APP_MAP: [String: (String, String?)] = [
-    "plugin-container": ("Firefox", "Firefox"), "firefox": ("Firefox", "Firefox"),
-    "Firefox": ("Firefox", "Firefox"),
-    "Google Chrome Helper": ("Chrome", "Google Chrome"),
-    "Google Chrome": ("Chrome", "Google Chrome"),
-    "Safari": ("Safari", "Safari"), "com.apple.WebKit.WebContent": ("Safari", "Safari"),
-    "com.apple.dt.SKAgent": ("Xcode", "Xcode"), "Xcode": ("Xcode", "Xcode"),
+    "claude": ("Claude (CLI)", nil),
+    "node": ("Node", nil),
     "qemu-system-aarch64": ("Android emulator", nil),
-    "claude": ("Claude (CLI)", nil), "node": ("Node", nil),
-    "Code Helper": ("VS Code", "Visual Studio Code"),
-    "Discord": ("Discord", "Discord"), "Obsidian": ("Obsidian", "Obsidian"),
-    "Slack": ("Slack", "Slack"), "Spotify": ("Spotify", "Spotify"),
-    "Ghostty": ("Ghostty", "Ghostty"), "Mail": ("Mail", "Mail"),
-    "Photos": ("Photos", "Photos"), "Final Cut Pro": ("Final Cut Pro", "Final Cut Pro"),
-    "TGOnDeviceInferenceProviderService": ("Telegram AI", nil),
-    "Telegram": ("Telegram", "Telegram"),
 ]
 
+/// Display-only name resolution for callers that don't have a live PID (DB rows,
+/// JSON detail blobs in events). Tries the runtime cache first — anything seen
+/// alive since launch resolves to its NSRunningApplication.localizedName.
+/// Falls back to the static map, then the "* Helper" heuristic, then the raw name.
 func appIdentity(_ name: String) -> (display: String, applescript: String?) {
+    if let display = cacheLookup(name) { return (display, display) }
     if let m = APP_MAP[name] { return (m.0, m.1) }
     if name.hasPrefix("Firefox") { return ("Firefox", "Firefox") }
     if name.hasPrefix("Google Chrome") { return ("Chrome", "Google Chrome") }
@@ -57,16 +108,29 @@ func appIdentity(_ name: String) -> (display: String, applescript: String?) {
     return (name, nil)
 }
 
+/// Aggregate top processes into user-facing apps. For each Proc we look up the
+/// live NSRunningApplication (or its parent for helpers) to get both the proper
+/// display name AND the PID we can later call .terminate() on for a graceful quit.
 func aggregateApps(_ procs: [Proc]) -> [AppInfo] {
     var map: [String: AppInfo] = [:]
     for p in procs {
-        let id = appIdentity(p.name)
-        if var a = map[id.display] {
-            a.rssMB += p.rssMB; a.cpu += p.cpu; a.pids.append(p.pid); map[id.display] = a
+        let (display, appPid): (String, pid_t?)
+        if let app = NSRunningApplication(processIdentifier: p.pid),
+           let d = app.localizedName, !d.isEmpty {
+            (display, appPid) = (d, p.pid)
+        } else if let ppid = parentPid(p.pid),
+                  let app = NSRunningApplication(processIdentifier: ppid),
+                  let d = app.localizedName, !d.isEmpty {
+            (display, appPid) = (d, ppid)
         } else {
-            map[id.display] = AppInfo(name: id.display, applescript: id.applescript,
+            (display, appPid) = (appIdentity(p.name).display, nil)
+        }
+        if var a = map[display] {
+            a.rssMB += p.rssMB; a.cpu += p.cpu; a.pids.append(p.pid); map[display] = a
+        } else {
+            map[display] = AppInfo(name: display, appPid: appPid,
                 rssMB: p.rssMB, cpu: p.cpu, pids: [p.pid],
-                quittable: !NONQUIT.contains(id.display))
+                quittable: !NONQUIT.contains(display))
         }
     }
     return Array(map.values.sorted { $0.rssMB > $1.rssMB }.prefix(5))
@@ -117,6 +181,7 @@ final class Engine {
     }
 
     func evaluate(_ s: Sample) {
+        refreshNameCache(s.procs)
         let top = Metrics.topProcs(s.procs).prefix(6).map {
             ["name": $0.name, "rss_mb": $0.rssMB, "cpu_pct": $0.cpu] as [String: Any]
         }
@@ -190,6 +255,45 @@ final class Engine {
         case .steady:
             return String(format: "All clear — %.0f%% RAM free", free)
         }
+    }
+
+    /// Apps that haven't been foreground in the window but are sitting on memory.
+    /// Filters out unquittable system processes; aggregates by friendly app name.
+    func idleHoarders(sinceSeconds: Int, minRssMB: Double = 200, topN: Int = 5)
+        -> [(name: String, avg: Double, max: Double)] {
+        var byApp: [String: (avg: Double, max: Double)] = [:]
+        for h in store.idleHoarders(sinceSeconds: sinceSeconds, minRssMB: minRssMB) {
+            let id = appIdentity(h.name)
+            if NONQUIT.contains(id.display) { continue }
+            let cur = byApp[id.display] ?? (avg: 0, max: 0)
+            byApp[id.display] = (avg: cur.avg + h.avg, max: max(cur.max, h.max))
+        }
+        return byApp.map { (name: $0.key, avg: $0.value.avg, max: $0.value.max) }
+            .filter { $0.avg >= minRssMB }
+            .sorted { $0.avg > $1.avg }
+            .prefix(topN)
+            .map { $0 }
+    }
+
+    /// Apps that autostart and stay resident without ever being used in the window.
+    /// Filters system processes; aggregates by friendly app name.
+    func autoStartHoarders(sinceSeconds: Int, minRssMB: Double = 200,
+                           minPresenceFrac: Double = 0.5, topN: Int = 5)
+        -> [(name: String, avg: Double, presence: Double)] {
+        var byApp: [String: (avg: Double, presence: Double)] = [:]
+        for h in store.autoStartHoarders(sinceSeconds: sinceSeconds,
+                                         minRssMB: minRssMB,
+                                         minPresenceFrac: minPresenceFrac) {
+            let id = appIdentity(h.name)
+            if NONQUIT.contains(id.display) { continue }
+            let cur = byApp[id.display] ?? (avg: 0, presence: 0)
+            byApp[id.display] = (avg: cur.avg + h.avg, presence: max(cur.presence, h.presence))
+        }
+        return byApp.map { (name: $0.key, avg: $0.value.avg, presence: $0.value.presence) }
+            .filter { $0.avg >= minRssMB }
+            .sorted { $0.avg > $1.avg }
+            .prefix(topN)
+            .map { $0 }
     }
 
     func culprits(_ kind: String, sinceSeconds: Int, topN: Int = 3) -> [(String, Int, Int)] {
